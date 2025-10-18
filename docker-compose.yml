@@ -1,0 +1,133 @@
+version: '3.8'
+
+services:
+  # Componente principal - Almacenamiento de métricas
+  victoria-metrics:
+    image: victoriametrics/victoria-metrics:latest
+    container_name: victoria-metrics
+    command:
+      - -storageDataPath=/storage/data
+      - -retentionPeriod=12
+      - -httpListenAddr=:8428
+      - -loggerLevel=INFO
+    ports:
+      - "8428:8428"
+    volumes:
+      - ./data/victoria-metrics:/storage/data
+    networks:
+      - vm-network
+    restart: unless-stopped
+
+  # Agente de scraping y envío de métricas
+  vmagent:
+    image: victoriametrics/vmagent:latest
+    container_name: vmagent
+    command:
+      - -remoteWrite.url=http://victoria-metrics:8428/api/v1/write
+      - -promscrape.config=/etc/vmagent/scrape.yml
+      - -promscrape.suppressScrapeErrors=true
+      - -httpListenAddr=:8429
+      - -loggerLevel=INFO
+    ports:
+      - "8429:8429"
+    volumes:
+      - ./config/vmagent/scrape.yml:/etc/vmagent/scrape.yml:ro
+      - ./data/vmagent:/storage/data
+    networks:
+      - vm-network
+    depends_on:
+      - victoria-metrics
+    restart: unless-stopped
+
+  # Sistema de alertas
+  vmalert:
+    image: victoriametrics/vmalert:latest
+    container_name: vmalert
+    command:
+      - -datasource.url=http://victoria-metrics:8428
+      - -notifier.url=http://alertmanager:9093
+      - -rule=/etc/vmalert/rules/*.yml
+      - -httpListenAddr=:8880
+      - -loggerLevel=INFO
+      - -evaluationInterval=30s
+    ports:
+      - "8880:8880"
+    volumes:
+      - ./config/vmalert/rules:/etc/vmalert/rules:ro
+    networks:
+      - vm-network
+    depends_on:
+      - victoria-metrics
+      - alertmanager
+    restart: unless-stopped
+
+  # Alertmanager de Prometheus
+  alertmanager:
+    image: prom/alertmanager:latest
+    container_name: alertmanager
+    user: "65534:65534"  # Usuario nobody de Alertmanager
+    command:
+      - '--config.file=/etc/alertmanager/alertmanager.yml'
+      - '--storage.path=/alertmanager'
+      - '--web.listen-address=:9093'
+      - '--cluster.listen-address=:9094'
+    ports:
+      - "9093:9093"
+      - "9094:9094"
+    volumes:
+      - ./data/alertmanager:/alertmanager
+      - ./config/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    networks:
+      - vm-network
+    restart: unless-stopped
+
+  # VictoriaLogs - Sistema de logs
+  victoria-logs:
+    image: victoriametrics/victoria-logs:latest
+    container_name: victoria-logs
+    command:
+      - -storageDataPath=/storage/data
+      - -httpListenAddr=:9428
+      - -loggerLevel=INFO
+      - -memory.allowedPercent=50
+    ports:
+      - "9428:9428"
+    volumes:
+      - ./data/victoria-logs:/storage/data
+    networks:
+      - vm-network
+    restart: unless-stopped
+
+  # Grafana para visualización
+  grafana:
+    image: grafana/grafana:latest
+    container_name: grafana
+    user: "472:472"  # Usuario por defecto de Grafana
+    ports:
+      - "3000:3000"
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_PATHS_DATA=/var/lib/grafana
+      - GF_PATHS_LOGS=/var/log/grafana
+      - GF_PATHS_PLUGINS=/var/lib/grafana/plugins
+      - GF_PATHS_PROVISIONING=/etc/grafana/provisioning
+    volumes:
+      # Datos de Grafana
+      - ./data/grafana/data:/var/lib/grafana
+      # Logs
+      - ./data/grafana/logs:/var/log/grafana
+      # Plugins
+      - ./data/grafana/plugins:/var/lib/grafana/plugins
+      # Configuración
+      - ./config/grafana/grafana.ini:/etc/grafana/grafana.ini:ro
+      - ./config/grafana/provisioning:/etc/grafana/provisioning
+    networks:
+      - vm-network
+    depends_on:
+      - victoria-metrics
+    restart: unless-stopped
+
+networks:
+  vm-network:
+    driver: bridge
